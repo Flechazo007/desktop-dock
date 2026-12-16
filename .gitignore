@@ -1,0 +1,15 @@
+# 依赖（换电脑时 npm install 即可）
+node_modules/
+
+# 个人数据：快捷方式列表、摆放位置、图标缓存（存放在 %APPDATA%\desktop-dock\，这里仅防止误传）
+config.json
+config.bak.json
+link-cache.json
+icons.json
+backup/
+desktop-visibility.json
+taskbar-appearance.json
+
+# 自检截图与日志
+shot-*.png
+*.log

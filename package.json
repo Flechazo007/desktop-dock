@@ -1,0 +1,13 @@
+{
+  "name": "desktop-dock",
+  "version": "1.0.0",
+  "description": "桌面收纳坞：底部悬浮横框，收纳桌面快捷方式，支持收纳框九宫格与滚轮翻页",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "shot": "electron . --shot"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11"
+  }
+}
