@@ -1236,11 +1236,63 @@ function applyBarLayer(forceTop) {
   }
 }
 
-// 把窗口压到最底层；窗口正被激活（刚点了横框 / 正在拖图标）时不要动它，免得打断点击
+/* 原生 Z 序控制（koffi 调 user32，加载失败时退回 Electron 自带 moveBottom）：
+   不能再用「压到整个 z-order 最底」（moveBottom）——Win+D / 退出全屏时资源管理器会把
+   桌面窗口 Progman 临时抬到普通窗口之上，压在绝对最底的横框就被桌面盖住（窗口还「可见」，
+   只是看不见）。
+   做法：把 Progman 设为横框的 owner（GWLP_HWNDPARENT）。Windows 的 z-order 规则是
+   「owned window 永远在 owner 之上」，所以桌面被抬起时横框会被系统一起抬上去，桌面回到底部
+   时它又自动待在桌面正上方、所有普通窗口之下——纯 z 序关系，不依赖定时器兜底，没有空窗期。 */
+let win32 = null;
+let win32Tried = false;
+function getWin32() {
+  if (win32Tried) return win32;
+  win32Tried = true;
+  try {
+    const koffi = require('koffi');
+    const user32 = koffi.load('user32.dll');
+    win32 = {
+      GetShellWindow: user32.func('uint64 __stdcall GetShellWindow()'),
+      GetWindow: user32.func('uint64 __stdcall GetWindow(uint64 hwnd, uint32 cmd)'),
+      SetWindowLongPtrW: user32.func('int64 __stdcall SetWindowLongPtrW(uint64 hwnd, int index, int64 val)'),
+      SetWindowPos: user32.func('bool __stdcall SetWindowPos(uint64 hwnd, uint64 after, int x, int y, int cx, int cy, uint32 flags)')
+    };
+  } catch (_) { win32 = null; }
+  return win32;
+}
+
+const SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010, SWP_NOOWNERZORDER = 0x0200;
+const GW_OWNER = 4, GWLP_HWNDPARENT = -8;
+let barPinnedShell = 0; // 已把哪个桌面窗口设为 owner（0 = 还没绑）
+
+function barHwnd() {
+  try {
+    const buf = barWin.getNativeWindowHandle();
+    if (!buf || !buf.length) return 0;
+    return buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0);
+  } catch (_) { return 0; }
+}
+
+// 把横框绑到桌面层（Progman 正上方）；窗口正被激活（刚点了横框 / 正在拖图标）时不要动它，免得打断点击
 function sinkBar() {
   if (!barWin || barWin.isDestroyed()) return;
   if (barWin.isFocused()) return;
   try {
+    const w = getWin32();
+    const hwnd = w ? barHwnd() : 0;
+    const shell = w ? w.GetShellWindow() : 0;
+    if (hwnd && shell) {
+      const owned = w.GetWindow(hwnd, GW_OWNER) === shell;
+      if (!owned) {
+        w.SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, shell);
+        barPinnedShell = 0;
+      }
+      if (barPinnedShell === shell && owned) return;
+      if (w.SetWindowPos(hwnd, shell, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
+        barPinnedShell = shell;
+        return;
+      }
+    }
     if (typeof barWin.moveBottom === 'function') barWin.moveBottom();
   } catch (_) {}
 }
@@ -1355,7 +1407,21 @@ function createBar() {
   barWin.on('minimize', keepAlive);
   barWin.on('hide', keepAlive);
 
-  barWin.on('closed', () => { barWin = null; });
+  barWin.on('closed', () => {
+    barWin = null;
+    barShown = false;
+    barPinnedShell = 0;
+    // Explorer 重启时 Progman 会被销毁，挂在它名下的 owned window 会被系统一并销毁。
+    // 不是退出程序的话，等资源管理器回来自动重建横框（数据在 %APPDATA%，不会丢）
+    if (!app.isQuitting && !SHOT_MODE) {
+      setTimeout(() => {
+        if (app.isQuitting || barWin) return;
+        createBar();
+        showBarWhenReady();
+        pushState();
+      }, 1000);
+    }
+  });
 }
 
 function createPanel() {
@@ -1993,7 +2059,7 @@ if (!gotLock) {
       watchDesktopShortcuts();
       // 桌面层自愈：全屏应用退出 / 分辨率切换 / Win+D / 锁屏恢复后，
       // 保证横框还在桌面最底层，不会被系统藏掉或留在旧坐标
-      barGuardTimer = setInterval(guardBar, 1500);
+      barGuardTimer = setInterval(guardBar, 800);
       powerMonitor.on('resume', () => { setTimeout(reviveBar, 300); setTimeout(reviveBar, 1500); });
       powerMonitor.on('unlock-screen', () => { setTimeout(reviveBar, 300); setTimeout(reviveBar, 1500); });
       // 先设置任务栏，等 Explorer 处理完外观变更再隐藏桌面图标。
